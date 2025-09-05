@@ -1,0 +1,16 @@
+opencv-python>=4.8
+mediapipe>=0.10
+numpy>=1.24
+tensorflow==2.13.*           # stable CPU build on Windows; works with .h5
+h5py>=3.8
+onnxruntime>=1.17.0           # if your face module uses ONNX models (det_10g.onnx)
+scikit-learn>=1.3             # if you use any classic ML
+pillow>=9.4
+
+# Handwash monitor
+pyttsx3
+
+# Face recognition
+onnx
+scikit-image
+faiss-cpu
