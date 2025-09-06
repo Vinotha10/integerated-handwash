@@ -6,7 +6,7 @@ import os
 import threading
 import queue
 import numpy as np
-from face_recognition.recognize import get_person_name, init_face_recognition
+#from face_recognition.recognize import get_person_name, init_face_recognition
 import mediapipe as mp
 from modules.soap_detector import SoapDetector  # NEW
 
@@ -263,11 +263,11 @@ def main():
 
     from face_recognition.recognize import get_person_name, init_face_recognition, detector, recognizer, face_db
 
-    init_face_recognition(
-        detector_weights="face_recognition/weights/det_10g.onnx",
-        recognizer_weights="face_recognition/weights/w600k_mbf.onnx",
-        db_path="face_recognition/database/face_database"
-    )
+    #init_face_recognition(
+     #   detector_weights="face_recognition/weights/det_10g.onnx",
+      #  recognizer_weights="face_recognition/weights/w600k_mbf.onnx",
+       # db_path="face_recognition/database/face_database"
+    #)
 
     # --- Soap detector init ---
     soap = SoapDetector(model_path="models/soap/foam_water_model.h5",
@@ -417,7 +417,8 @@ def main():
             # Only ask for name if session_person is None (new person)
 
             if session_person is None:
-                person = get_person_name(frame)
+                #person = get_person_name(frame)
+                person = "User"
 
                 if person is not None and person != "Unknown":
                     session_person = person
