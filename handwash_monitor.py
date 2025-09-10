@@ -9,6 +9,9 @@ import numpy as np
 #from face_recognition.recognize import get_person_name, init_face_recognition
 import mediapipe as mp
 from modules.soap_detector import SoapDetector  # NEW
+from collections import deque
+from tensorflow.keras.models import load_model
+
 
 mp_hands = mp.solutions.hands
 mp_drawing = mp.solutions.drawing_utils
@@ -233,6 +236,10 @@ def detect_step(hands_pts, step_index):
 
     left, right = hands_pts[0], hands_pts[1]
 
+    # ✅ New safety check: must have enough landmarks
+    if len(left) < 21 or len(right) < 21:
+        return False
+
     def avg_point(pts, idx):
         return np.mean([p[idx] for p in pts])
 
@@ -256,6 +263,24 @@ def detect_step(hands_pts, step_index):
 
     return False
 
+def prepare_model_input(hands_pts, frame):
+    if len(hands_pts) < 2:
+        return None
+    left = np.array(hands_pts[0]).flatten()
+    right = np.array(hands_pts[1]).flatten()
+    data = np.concatenate([left, right])
+    h, w = frame.shape[:2]
+    norm = np.array([w,h]*21*2)
+    data = data / norm
+    return np.expand_dims(data, axis=0)
+
+def detect_step_model(hands_pts, frame, step_model):
+    inp = prepare_model_input(hands_pts, frame)
+    if inp is None:
+        return None
+    preds = step_model.predict(inp, verbose=0)
+    return np.argmax(preds)
+
 # =========================
 # Main
 # =========================
@@ -274,9 +299,13 @@ def main():
                         smoothing=7, threshold=0.6)
     step_start_time = None
 
+    STEP_MODEL_PATH = "models/step_lstm_final.h5"
+    STEP_HISTORY_LEN = 5  # smoothing over last N frames
+    step_model = load_model(STEP_MODEL_PATH)
+    step_history = deque(maxlen=STEP_HISTORY_LEN)
+
     soap_used_flag = False
     soap_last_seen_ts = 0
-
 
     roi_coords = None  
     cap = cv2.VideoCapture(CAM_INDEX)
@@ -309,7 +338,16 @@ def main():
 
     last_detected_person = None
 
-    with mp_hands.Hands(model_complexity=0,max_num_hands=2,min_detection_confidence=0.5,min_tracking_confidence=0.5) as hands_detector:
+    last_valid_hands = []
+    last_seen_time = 0
+    HAND_GRACE_PERIOD = 1.5  # seconds to keep last hands when occluded
+    STEP_CONSEC_FRAMES = 3  # number of consecutive frames required
+    step_consistent_count = 0  # initialize before the frame loop
+
+    SEQ_LEN = 30
+    frame_seq = deque(maxlen=SEQ_LEN)  # To store last 30 frames for LSTM
+
+    with mp_hands.Hands(model_complexity=1,max_num_hands=2,min_detection_confidence=0.4,min_tracking_confidence=0.4) as hands_detector:
         while True:
             ok,frame = cap.read()
             if not ok:
@@ -332,12 +370,27 @@ def main():
                         mp_drawing.draw_landmarks(frame,hls,mp_hands.HAND_CONNECTIONS,
                                                   mp_styles.get_default_hand_landmarks_style(),
                                                   mp_styles.get_default_hand_connections_style())
+            
+            # 🔹 NEW: fallback if soap hides landmarks
+            if hands_pts:
+                last_valid_hands = hands_pts
+                last_seen_time = now
+            else:
+                if now - last_seen_time < HAND_GRACE_PERIOD:
+                    hands_pts = last_valid_hands
                         
             # --- SOAP DETECTION ---
             if hands_pts:  # if at least one hand detected
                 # flatten all hand landmark points into one list
                 merged_points = [pt for hand in hands_pts for pt in hand]
-                roi_img = compute_hands_roi(frame, merged_points)
+                roi_img = None
+                if merged_points:
+                    roi_img = compute_hands_roi(frame, merged_points)
+                elif last_valid_hands:
+                    # fallback to last valid hand landmarks if available
+                    merged_last = [pt for hand in last_valid_hands for pt in hand]
+                    roi_img = compute_hands_roi(frame, merged_last)
+
 
                 if roi_img is not None:
                     p_soap = soap.predict_proba(roi_img)
@@ -381,20 +434,35 @@ def main():
             moving_enough = ema_motion >= MOTION_THRESH
 
             # --------- STEP PROGRESSION ----------
+
+            
             if hands_present and hands_in_zone:
                 hands_absent_timer = 0.0  # reset absence timer
 
                 if moving_enough and washing_active:
-                    if step_index < len(GUIDE_STEPS):
-                        if detect_step(hands_pts, step_index):
-                            if step_start_time is None:
-                                step_start_time = now
-                        if step_start_time is not None and now - step_start_time >= STEP_MIN_DURATION:
-                                step_index += 1
-                                step_start_time = now
-                                print(f"[INFO] Step {step_index}/{len(GUIDE_STEPS)} completed")
-                    else:
-                        step_start_time = None  # reset if wrong gesture
+                    # Prepare single-frame feature
+                    inp_frame = prepare_model_input(hands_pts, frame)  # shape (1, 84)
+                    if inp_frame is not None:
+                        frame_seq.append(inp_frame.flatten())
+
+                    # Only predict when we have enough frames
+                    if len(frame_seq) == SEQ_LEN:
+                        X = np.array(frame_seq)           # shape (30, 84)
+                        X = X.reshape(1, SEQ_LEN, 42)    # shape (1, 30, 42)
+                        preds = step_model.predict(X, verbose=0)
+                        predicted_step = np.argmax(preds)
+                        
+                        step_history.append(predicted_step)
+                        # majority vote smoothing
+                        step_index_model = max(set(step_history), key=step_history.count)
+                        if step_index_model == step_index:
+                            step_consistent_count += 1
+                        else:
+                            step_consistent_count = 0
+                        if step_consistent_count >= STEP_CONSEC_FRAMES:
+                            step_index += 1
+                            step_consistent_count = 0
+                            print(f"[INFO] Step {step_index}/{len(GUIDE_STEPS)} completed")
 
             else:
                 # hands not in zone
@@ -417,8 +485,8 @@ def main():
             # Only ask for name if session_person is None (new person)
 
             if session_person is None:
-                #person = get_person_name(frame)
-                person = "User"
+                # person = get_person_name(frame)   # disable face recognition
+                person = "User"  # hardcoded name
 
                 if person is not None and person != "Unknown":
                     session_person = person

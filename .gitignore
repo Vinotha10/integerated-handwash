@@ -26,6 +26,6 @@ handwash_log.csv
 *.avi
 
 # Model files (too large for GitHub)
-*.h5
+#*.h5
 *.onnx
 *.tflite
