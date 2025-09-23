@@ -95,33 +95,77 @@ class Speaker:
 def compute_hands_roi(frame, hand_landmarks, margin=60):
     """
     Crop around both hands using their landmarks.
-    hand_landmarks: list of (x,y) pixel points for BOTH hands merged.
+    hand_landmarks: list of (x, y) pixel points for BOTH hands merged.
     Returns ROI BGR image cropped around all landmarks; None if not available.
     """
-    if not hand_landmarks:
+
+    # Make sure input is valid
+    if not hand_landmarks or not isinstance(hand_landmarks, (list, tuple)):
         return None
-    xs = [p[0] for p in hand_landmarks]
-    ys = [p[1] for p in hand_landmarks]
+
+    # Ensure we have (x,y) pairs, not just floats
+    valid_points = []
+    for p in hand_landmarks:
+        if isinstance(p, (list, tuple)) and len(p) >= 2:
+            valid_points.append((p[0], p[1]))
+
+    if not valid_points:
+        return None
+
+    xs = [p[0] for p in valid_points]
+    ys = [p[1] for p in valid_points]
+
     x1, y1 = max(min(xs) - margin, 0), max(min(ys) - margin, 0)
     x2, y2 = min(max(xs) + margin, frame.shape[1]-1), min(max(ys) + margin, frame.shape[0]-1)
+
+    # Final safety: check if ROI is valid
+    if x2 <= x1 or y2 <= y1:
+        return None
+
     return frame[int(y1):int(y2), int(x1):int(x2)]
 
 def landmark_px_list(landmarks, w, h):
     return [(int(lm.x*w), int(lm.y*h)) for lm in landmarks.landmark]
 
 def mean_l2_dist(a, b):
-    if a is None or b is None or len(a) != len(b):
+    """
+    Compute mean Euclidean distance between two sets of (x,y) points.
+    a, b: lists of (x,y) tuples
+    """
+    if not a or not b:
         return 0.0
-    return sum(math.hypot(x1-x2, y1-y2) for (x1,y1),(x2,y2) in zip(a,b))/len(a)
+
+    # Filter only valid (x,y) pairs
+    a_clean = [(p[0], p[1]) for p in a if isinstance(p, (list, tuple)) and len(p) >= 2]
+    b_clean = [(p[0], p[1]) for p in b if isinstance(p, (list, tuple)) and len(p) >= 2]
+
+    if not a_clean or not b_clean:
+        return 0.0
+
+    n = min(len(a_clean), len(b_clean))
+    return sum(math.hypot(x1 - x2, y1 - y2) for (x1, y1), (x2, y2) in zip(a_clean[:n], b_clean[:n])) / n
 
 def ratio_points_in_roi(points, roi):
-    if points is None or roi is None:
+    """
+    Returns ratio of points inside ROI.
+    points: list of (x,y) pixel coordinates
+    roi: (x,y,w,h) rectangle
+    """
+    if roi is None or not points:
         return 0.0
+
     x, y, w, h = roi
-    if w <=0 or h <=0:
+
+    valid_points = []
+    for p in points:
+        if isinstance(p, (list, tuple)) and len(p) >= 2:
+            valid_points.append((p[0], p[1]))
+
+    if not valid_points:
         return 0.0
-    inside = sum(1 for px,py in points if x<=px<=x+w and y<=py<=y+h)
-    return inside/len(points) if points else 0.0
+
+    inside = sum(1 for px, py in valid_points if x <= px <= x + w and y <= py <= y + h)
+    return inside / len(valid_points)
 
 def draw_progress_bar(img, progress, msg, color=(0,200,0)):
     h, w = img.shape[:2]
@@ -364,7 +408,9 @@ def main():
             hands_pts=[]
             if result.multi_hand_landmarks:
                 for hls in result.multi_hand_landmarks:
-                    pts=landmark_px_list(hls,w,h)
+                    pts = []
+                    for lm in hls.landmark[:21]:   # take 21 landmarks
+                        pts.extend([lm.x, lm.y])   # only x and y (2 values per landmark)
                     hands_pts.append(pts)
                     if DRAW_LANDMARKS and mp_styles:
                         mp_drawing.draw_landmarks(frame,hls,mp_hands.HAND_CONNECTIONS,
